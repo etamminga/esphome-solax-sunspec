@@ -1,0 +1,170 @@
+# Solax RS485 Sunspec Bridge
+#
+# ESP32-C3 + MAX485 module: reads a Solax X1 inverter over Modbus RTU (RS485) and serves
+# its data as SunSpec over Modbus TCP, so a Victron GX (Venus OS) picks it up as a
+# PV inverter. Also exposes the values to Home Assistant.
+#
+# Tested with: ESP32-C3 SuperMini, MAX485 module (5 V, RO through a 1k/2.2k divider),
+# Solax X1-Mini, ~8 m UTP cable, ESPHome 2026.12. Inverter COM port (RJ45):
+# pin 4 (blue) = A, pin 5 (blue/white) = B. Full wiring: see the repository README.
+#
+# To use:
+#   1. Copy this file into your ESPHome folder (or the Home Assistant ESPHome add-on).
+#   2. Add to secrets.yaml: wifi_ssid, wifi_password, fallback_ap_password,
+#      api_encryption_key (32 bytes, base64; generate with: openssl rand -base64 32),
+#      ota_password.
+#   3. Fill in the substitutions below (pins, serial number, max power).
+#   4. Flash once over USB, after that over Wi-Fi.
+#   5. Victron GX: Settings -> PV inverters -> Find PV inverters (or add the ESP's IP).
+#
+# Bringing up the RS485 link: set rs485_debug "true" and rs485_log_level VERBOSE
+# to see every frame in the log.
+
+substitutions:
+  name: solax-rs485-sunspec-bridge
+  friendly_name: Solax RS485 Sunspec Bridge
+
+  # RS485 transceiver wiring (ESP32-C3: UART pins are freely assignable;
+  # avoid strapping pins GPIO2/8/9 and the USB pins GPIO18/19)
+  rs485_tx_pin: GPIO21    # -> MAX485 DI
+  rs485_rx_pin: GPIO20    # <- MAX485 RO (through a divider if the module runs on 5 V)
+  rs485_de_re_pin: GPIO3  # -> MAX485 DE + RE (bridged)
+
+  # Inverter RS485 settings (Solax default: 9600 baud, address 1)
+  solax_baud_rate: "9600"
+  solax_modbus_address: "1"
+  solax_update_interval: 5s
+
+  # Inverter identity as shown to the Victron GX
+  inverter_model: "X1-Mini"
+  inverter_serial: "CHANGE-ME"   # inverter serial number; the GX uses it as unique id
+  inverter_max_power: "3000"     # W, nameplate AC rating
+
+  # RS485 debugging: "true" logs a hex dump of every frame (">>>" sent, "<<<" received)
+  rs485_debug: "false"
+  # WARN once things work; VERBOSE shows every request/response, timeouts and CRC errors
+  rs485_log_level: WARN
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://etamminga/esphome-solax-sunspec@main
+    components: [sunspec_server, rs485_resync]
+    refresh: 1d
+
+# Solax register map, Home Assistant entities and the SunSpec server.
+# Uses the substitutions above.
+packages:
+  solax:
+    url: https://github.com/etamminga/esphome-solax-sunspec
+    ref: main
+    files: [packages/solax_x1_g2.yaml]
+    refresh: 1d
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG   # keep the UARTs free for RS485; logs over USB and Wi-Fi
+  level: VERBOSE                   # compile-time ceiling; per-tag levels below
+  logs:
+    uart_debug: DEBUG
+    modbus: ${rs485_log_level}
+    modbus_controller: ${rs485_log_level}
+    modbus_controller.sensor: INFO
+    modbus_controller.text_sensor: INFO
+    rs485_resync: INFO
+    sunspec_server: DEBUG          # Victron connections, inverter online/offline
+    sensor: INFO
+    text_sensor: INFO
+    binary_sensor: INFO
+    api: INFO
+    api.service: INFO
+    wifi: INFO
+    scheduler: INFO
+    component: INFO
+    json: INFO
+    web_server: INFO
+    web_server_idf: INFO
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # The GX needs a fixed address: use a DHCP reservation, or fill in:
+  # manual_ip:
+  #   static_ip: 192.168.1.50
+  #   gateway: 192.168.1.1
+  #   subnet: 255.255.255.0
+  ap:
+    ssid: "Solax Bridge Fallback"   # max 32 characters
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+web_server:
+  port: 80
+  version: 3
+  ota: false   # firmware updates only via ESPHome OTA
+
+uart:
+  id: rs485_uart
+  tx_pin: ${rs485_tx_pin}
+  rx_pin: ${rs485_rx_pin}
+  baud_rate: ${solax_baud_rate}
+  data_bits: 8
+  parity: NONE
+  stop_bits: 1
+  # Hand every received byte over at once. On an unbiased bus the line drops low when
+  # the inverter stops sending, so the UART's idle timer never fires and the last bytes
+  # of a reply would otherwise stay stuck in the UART.
+  rx_full_threshold: 1
+  debug:
+    direction: BOTH
+    after:
+      timeout: 10ms                # Modbus RTU frame gap at 9600 baud is ~4 ms: one line per frame
+    sequence:
+      - lambda: |-
+          if (${rs485_debug}) UARTDebug::log_hex(direction, bytes, ' ');
+
+# Cleans up replies on an RS485 bus that is not biased while idle (common MAX485 modules
+# with a 120 ohm terminator): drops noise before and after each reply and hands the reply
+# to modbus in one piece. Harmless on a clean bus.
+rs485_resync:
+  id: rs485_clean
+  uart_id: rs485_uart
+
+modbus:
+  id: solax_modbus
+  uart_id: rs485_clean
+  send_wait_time: 500ms   # response timeout
+  # MAX485 module: DE and RE bridged and driven by this pin (high = transmit).
+  # Remove for auto-direction modules.
+  flow_control_pin: ${rs485_de_re_pin}
+
+sensor:
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+
+button:
+  - platform: restart
+    name: "Restart"

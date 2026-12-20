@@ -11,14 +11,21 @@ lives elsewhere and pulls these in.
 components/sunspec_server/   External component: SunSpec Modbus TCP server
 components/rs485_resync/     External component: drops RS485 noise before Modbus replies
 packages/solax_x1_g2.yaml    Package: Solax X1 G2 registers -> sensors -> sunspec_server
+examples/solax-rs485-sunspec-bridge.yaml
+                             Complete device config: "Solax RS485 Sunspec Bridge"
 ```
+
+The quickest start is the example: copy
+[`examples/solax-rs485-sunspec-bridge.yaml`](examples/solax-rs485-sunspec-bridge.yaml)
+into your ESPHome folder (or the Home Assistant ESPHome add-on), add the secrets listed at
+its top, set the serial number and max power, and flash it.
 
 ## Using it from git
 
 ```yaml
 external_components:
   - source: github://etamminga/esphome-solax-sunspec@main
-    components: [sunspec_server]
+    components: [sunspec_server, rs485_resync]
     refresh: 1d
 
 packages:
@@ -42,6 +49,55 @@ override these substitutions:
 | `sunspec_port` | `502` | Modbus TCP port |
 | `sunspec_unit_id` | `126` | Unit id answered; `0` = any |
 | `inverter_stale_timeout` | `60s` | No RS485 answer for this long -> 0 W, state "sleeping" |
+
+## Hardware (reference build)
+
+What the example config was built and tested with:
+
+| Part | Details |
+|---|---|
+| Microcontroller | ESP32-C3 SuperMini (configured as `esp32-c3-devkitm-1`), powered and flashed over its USB-C port |
+| RS485 transceiver | Standard MAX485 module (pins DI, DE, RE, RO / VCC, B, A, GND), powered from 5 V. It has a 120 Ω terminator (R7) and only 20 kΩ bias resistors, so the bus is not defined while idle; `rs485_resync` handles that in software, no changes to the module needed |
+| Level shifter | Resistor divider on RO: 1 kΩ from RO to GPIO20, 2.2 kΩ from GPIO20 to GND (5 V -> ~3.4 V; the ESP32-C3 is not 5 V tolerant) |
+| Cable | About 8 m of UTP (Cat5) with an RJ45 plug into the inverter's COM port; the blue pair carries A/B |
+| Inverter | Solax X1-Mini (DSP 2.35, ARM 1.52), Modbus RTU 9600 baud 8N1, address 1 |
+| Build | Everything on a small perfboard |
+
+Wiring:
+
+```
+ ESP32-C3 SuperMini            MAX485 module                 Solax inverter
+ ------------------            -------------                 --------------
+ GPIO21 (TX) ----------------> DI
+ GPIO3 ----------------------> DE ─┐
+                               RE ─┘ (bridged)
+ GPIO20 (RX) <──┬── 1 kΩ ───── RO
+                └── 2.2 kΩ ── GND
+ 5V -------------------------> VCC
+ GND ------------------------- GND
+                               A  ── blue ──────────────>  COM pin 4 (A)
+                               B  ── blue/white ────────>  COM pin 5 (B)
+```
+
+| ESP32-C3 pin | Goes to | Substitution |
+|---|---|---|
+| GPIO21 | MAX485 DI | `rs485_tx_pin` |
+| GPIO20 | MAX485 RO, through the divider | `rs485_rx_pin` |
+| GPIO3 | MAX485 DE + RE (bridged): high = send, low = receive | `rs485_de_re_pin` |
+| 5V | MAX485 VCC | |
+| GND | MAX485 GND (and the divider's 2.2 kΩ) | |
+
+Notes:
+
+- The Solax RS485 is on pins 4 and 5 of the COM port (RJ45): pin 4 = A (blue in a T568A/B
+  cable), pin 5 = B (blue/white). Other models may differ; check the manual. If the
+  inverter does not answer, swap A and B first.
+- Avoid GPIO2/8/9 (strapping pins) and GPIO18/19 (USB) for the RS485 lines.
+- With the module powered and idle, GPIO20 should read about 3.3 V.
+- The inverter only answers on RS485 while it has PV power. At night the bridge reports
+  0 W and SunSpec state "sleeping", so the GX keeps the inverter listed.
+- Logs go over the USB port (`hardware_uart: USB_SERIAL_JTAG`), so the hardware UART stays
+  free for RS485.
 
 ## Solax side (Modbus RTU, function 0x04)
 
