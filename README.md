@@ -16,13 +16,13 @@ packages/solax_x1_g2.yaml    Package: Solax X1 G2 registers -> sensors -> sunspe
 
 ```yaml
 external_components:
-  - source: github://YOUR_GITHUB_USER/esphome-solax-sunspec@main
+  - source: github://etamminga/esphome-solax-sunspec@main
     components: [sunspec_server]
     refresh: 1d
 
 packages:
   solax:
-    url: https://github.com/YOUR_GITHUB_USER/esphome-solax-sunspec
+    url: https://github.com/etamminga/esphome-solax-sunspec
     ref: main
     files: [packages/solax_x1_g2.yaml]
     refresh: 1d
