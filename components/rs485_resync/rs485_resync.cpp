@@ -23,82 +23,116 @@ void RS485Resync::copy_settings_() {
 void RS485Resync::setup() { this->copy_settings_(); }
 
 void RS485Resync::dump_config() {
-  ESP_LOGCONFIG(TAG, "RS485 resync (drops noise before Modbus replies):");
+  ESP_LOGCONFIG(TAG, "RS485 resync (cleans up Modbus replies):");
   ESP_LOGCONFIG(TAG, "  Baud rate: %u", (unsigned) this->get_baud_rate());
-  ESP_LOGCONFIG(TAG, "  Noise bytes dropped so far: %u", (unsigned) this->dropped_total_);
+  ESP_LOGCONFIG(TAG, "  Noise bytes dropped before replies: %u", (unsigned) this->dropped_total_);
+  ESP_LOGCONFIG(TAG, "  Bytes dropped after replies: %u", (unsigned) this->trailing_total_);
+}
+
+size_t RS485Resync::expected_length_(uint8_t function) const {
+  if (function & 0x80)
+    return 5;  // exception: addr, func, code, crc
+  switch (function) {
+    case 0x01:
+    case 0x02:
+    case 0x03:
+    case 0x04:
+      return UNKNOWN;  // 3 + byte count + 2, known once the byte count arrives
+    case 0x05:
+    case 0x06:
+    case 0x0F:
+    case 0x10:
+      return 8;
+    default:
+      return UNLIMITED;  // unknown function: pass everything until the next request
+  }
 }
 
 void RS485Resync::write_array(const uint8_t *data, size_t len) {
-  // Anything still unread belongs to an earlier exchange; a new request starts fresh.
+  // A new request: whatever is still buffered belongs to an earlier exchange.
+  this->pump_();
   this->pending_.clear();
   if (len >= 2) {
-    this->armed_ = true;
-    this->holding_addr_ = false;
+    this->state_ = State::WAIT_ADDR;
     this->addr_ = data[0];
     this->function_ = data[1];
+    this->received_ = 0;
     this->dropped_ = 0;
+  } else {
+    this->state_ = State::IDLE;
   }
   this->inner_->write_array(data, len);
 }
 
-void RS485Resync::sync_() {
-  if (!this->armed_)
-    return;
+void RS485Resync::pump_() {
   uint8_t b;
   while (this->inner_->available() > 0 && this->inner_->read_array(&b, 1)) {
-    if (this->holding_addr_) {
-      if (b == this->function_ || b == (this->function_ | 0x80)) {
-        this->pending_.push_back(this->addr_);
-        this->pending_.push_back(b);
-        this->armed_ = false;
-        this->holding_addr_ = false;
-        if (this->dropped_ > 0) {
-          this->dropped_total_ += this->dropped_;
-          ESP_LOGD(TAG, "Dropped %u noise byte(s) before the reply", (unsigned) this->dropped_);
+    switch (this->state_) {
+      case State::IDLE:
+        this->trailing_total_++;
+        ESP_LOGV(TAG, "Dropped byte 0x%02X after the reply", b);
+        break;
+
+      case State::WAIT_ADDR:
+        if (b == this->addr_) {
+          this->state_ = State::WAIT_FUNC;
+        } else {
+          this->dropped_++;
         }
-        return;
-      }
-      this->dropped_++;  // the held address byte was noise
-      if (b != this->addr_) {
-        this->holding_addr_ = false;
-        this->dropped_++;
-      }
-    } else if (b == this->addr_) {
-      this->holding_addr_ = true;
-    } else {
-      this->dropped_++;
+        break;
+
+      case State::WAIT_FUNC:
+        if (b == this->function_ || b == (this->function_ | 0x80)) {
+          this->pending_.push_back(this->addr_);
+          this->pending_.push_back(b);
+          this->received_ = 2;
+          this->expected_ = this->expected_length_(b);
+          this->state_ = State::BODY;
+          if (this->dropped_ > 0) {
+            this->dropped_total_ += this->dropped_;
+            ESP_LOGD(TAG, "Dropped %u noise byte(s) before the reply", (unsigned) this->dropped_);
+          }
+          break;
+        }
+        this->dropped_++;  // the held address byte was noise
+        if (b != this->addr_) {
+          this->dropped_++;
+          this->state_ = State::WAIT_ADDR;
+        }
+        break;
+
+      case State::BODY:
+        this->pending_.push_back(b);
+        this->received_++;
+        if (this->expected_ == UNKNOWN && this->received_ == 3)
+          this->expected_ = 3 + static_cast<size_t>(b) + 2;
+        if (this->expected_ != UNKNOWN && this->received_ >= this->expected_)
+          this->state_ = State::IDLE;  // reply complete; drop what follows
+        break;
     }
   }
 }
 
 size_t RS485Resync::available() {
-  this->sync_();
-  if (this->armed_)
-    return 0;
-  return this->pending_.size() + this->inner_->available();
+  this->pump_();
+  return this->pending_.size();
 }
 
 bool RS485Resync::peek_byte(uint8_t *data) {
-  this->sync_();
-  if (this->armed_)
+  this->pump_();
+  if (this->pending_.empty())
     return false;
-  if (!this->pending_.empty()) {
-    *data = this->pending_.front();
-    return true;
-  }
-  return this->inner_->peek_byte(data);
+  *data = this->pending_.front();
+  return true;
 }
 
 bool RS485Resync::read_array(uint8_t *data, size_t len) {
-  this->sync_();
-  if (this->armed_)
+  this->pump_();
+  if (this->pending_.size() < len)
     return false;
-  size_t from_pending = std::min(len, this->pending_.size());
-  std::copy(this->pending_.begin(), this->pending_.begin() + from_pending, data);
-  this->pending_.erase(this->pending_.begin(), this->pending_.begin() + from_pending);
-  if (from_pending == len)
-    return true;
-  return this->inner_->read_array(data + from_pending, len - from_pending);
+  std::copy(this->pending_.begin(), this->pending_.begin() + len, data);
+  this->pending_.erase(this->pending_.begin(), this->pending_.begin() + len);
+  return true;
 }
 
 }  // namespace rs485_resync

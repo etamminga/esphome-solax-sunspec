@@ -9,9 +9,11 @@
 namespace esphome {
 namespace rs485_resync {
 
-/// A UART that forwards to another UART, but after each write (a Modbus request)
-/// drops received bytes until the expected reply header [address, function] or
-/// [address, function | 0x80] shows up.
+/// A UART that forwards to another UART, but cleans up Modbus RTU replies:
+///  - after each write (a request) it drops received bytes until the reply header
+///    [address, function] or [address, function | 0x80] shows up;
+///  - it passes exactly one reply on (length from the function code / byte count)
+///    and drops whatever arrives after it until the next request.
 class RS485Resync : public uart::UARTComponent, public Component {
  public:
   void set_inner(uart::UARTComponent *inner) { this->inner_ = inner; }
@@ -44,21 +46,36 @@ class RS485Resync : public uart::UARTComponent, public Component {
   void load_settings(bool dump_config) override { this->inner_->load_settings(dump_config); }
 #endif
 
+  /// Noise bytes dropped in front of replies.
   uint32_t get_dropped_total() const { return this->dropped_total_; }
+  /// Bytes dropped after complete replies (or with no request outstanding).
+  uint32_t get_trailing_total() const { return this->trailing_total_; }
 
  protected:
+  enum class State : uint8_t {
+    IDLE,       // no request outstanding, or reply complete: drop everything
+    WAIT_ADDR,  // request sent, looking for the address byte
+    WAIT_FUNC,  // address seen, expecting the function code
+    BODY,       // passing the reply on
+  };
+  static constexpr size_t UNKNOWN = 0;
+  static constexpr size_t UNLIMITED = SIZE_MAX;
+
   void check_logger_conflict() override {}
   void copy_settings_();
-  void sync_();
+  void pump_();
+  size_t expected_length_(uint8_t function) const;
 
   uart::UARTComponent *inner_{nullptr};
-  bool armed_{false};         // a request was sent, reply header not seen yet
-  bool holding_addr_{false};  // last byte read was the address; waiting for the function code
+  State state_{State::IDLE};
   uint8_t addr_{0};
   uint8_t function_{0};
-  uint32_t dropped_{0};        // noise bytes before the current reply
+  size_t received_{0};  // reply bytes accepted so far
+  size_t expected_{UNKNOWN};
+  uint32_t dropped_{0};  // noise bytes before the current reply
   uint32_t dropped_total_{0};
-  std::vector<uint8_t> pending_;  // reply header bytes already taken from the inner UART
+  uint32_t trailing_total_{0};
+  std::vector<uint8_t> pending_;  // accepted reply bytes not yet read by modbus
 };
 
 }  // namespace rs485_resync

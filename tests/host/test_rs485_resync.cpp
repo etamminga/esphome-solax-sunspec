@@ -54,8 +54,8 @@ int main() {
   std::vector<uint8_t> reply = {0x01, 0x04, 0x4E, 0x06, 0x5E, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x08, 0xEC};
   std::vector<uint8_t> rest = {0x00, 0x00, 0x00, 0x00, 0x13, 0x85, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00,
                                0x00, 0x00, 0x00, 0x1C, 0x00, 0x09, 0x00, 0x02};
-  rest.resize(rest.size() + 52, 0x00);
-  // (tail is not byte-exact; the filter only cares about the header)
+  rest.resize(83 - reply.size(), 0x00);  // full reply is 3 + 0x4E + 2 = 83 bytes
+  // (tail is not byte-exact; the filter only uses the header and the byte count)
 
   FakeUart inner;
   inner.set_baud_rate(9600);
@@ -111,6 +111,47 @@ int main() {
   inner.feed(reply);
   got = read_all(f);
   check("old leftovers do not end up in the next reply", got == reply);
+
+  // Trailing 00 after a complete reply, as logged at dusk
+  f.write_array(request.data(), request.size());
+  inner.feed({0x00});
+  inner.feed(reply);
+  inner.feed(rest);
+  inner.feed({0x00});
+  got = read_all(f);
+  check("complete 83-byte reply delivered", got.size() == 83 && got[0] == 0x01 && got[1] == 0x04);
+  check("trailing 00 after the reply dropped", got.size() == 83);
+  check("trailing byte counted", f.get_trailing_total() >= 1);
+  inner.feed({0x00, 0x00});
+  check("bytes with no request outstanding are dropped", f.available() == 0);
+
+  // Exception reply followed by trailing noise
+  f.write_array(request.data(), request.size());
+  inner.feed({0x00, 0x01, 0x84, 0x02, 0xC2, 0xC1, 0x00, 0xFF});
+  got = read_all(f);
+  check("exception reply cut at 5 bytes", got == std::vector<uint8_t>({0x01, 0x84, 0x02, 0xC2, 0xC1}));
+
+  // Serial number reply (FC 03, 14 data bytes) with trailing 00
+  const std::vector<uint8_t> sn_req = {0x01, 0x03, 0x03, 0x00, 0x00, 0x07, 0x04, 0x4C};
+  const std::vector<uint8_t> sn_reply = {0x01, 0x03, 0x0E, 0x58, 0x4D, 0x33, 0x32, 0x35, 0x32, 0x48,
+                                         0x42, 0x30, 0x33, 0x32, 0x31, 0x36, 0x39, 0x58, 0xD1};
+  f.write_array(sn_req.data(), sn_req.size());
+  inner.feed({0x00});
+  inner.feed(sn_reply);
+  inner.feed({0x00});
+  got = read_all(f);
+  check("serial number reply delivered exactly", got == sn_reply);
+
+  // Reply arriving one byte at a time
+  f.write_array(sn_req.data(), sn_req.size());
+  size_t total = 0;
+  for (uint8_t b : sn_reply) {
+    inner.feed({b});
+    total += read_all(f).size();
+  }
+  inner.feed({0x00});
+  total += read_all(f).size();
+  check("byte-by-byte reply delivered exactly", total == sn_reply.size());
 
   // peek_byte
   f.write_array(request.data(), request.size());
