@@ -86,6 +86,8 @@ void SunSpecServer::setup() {
 
   // Any successful RS485 read publishes the power sensor: use it as liveness signal.
   this->ac_power_->add_on_state_callback([this](float) {
+    if (this->suppress_callbacks_)
+      return;
     this->last_inverter_update_ = millis();
     this->ever_updated_ = true;
   });
@@ -117,6 +119,12 @@ void SunSpecServer::loop() {
     } else {
       ESP_LOGW(TAG, "No inverter data for %us: serving 0 W, state SLEEPING", (unsigned) (this->stale_timeout_ / 1000));
     }
+  }
+  if (online) {
+    this->offline_values_published_ = false;
+  } else if (this->publish_offline_values_ && !this->offline_values_published_ && millis() > this->stale_timeout_) {
+    // Also covers a reboot at night: the inverter never answered since boot.
+    this->send_night_values_();
   }
 
   if (this->listen_fd_ < 0) {
@@ -156,6 +164,34 @@ void SunSpecServer::dump_config() {
   ESP_LOGCONFIG(TAG, "  Models: 1, 101, 120, 160");
   if (this->listen_fd_ < 0)
     ESP_LOGCONFIG(TAG, "  Listener: NOT RUNNING");
+}
+
+void SunSpecServer::send_night_values_() {
+  // The RS485 sensors keep their last reading while the inverter does not answer. Send
+  // night values to Home Assistant instead. internal_send_state_to_frontend() skips the
+  // sensors' filters (which expect raw register values).
+  this->suppress_callbacks_ = true;
+  auto send = [](sensor::Sensor *s, float value) {
+    if (s != nullptr)
+      s->internal_send_state_to_frontend(value);
+  };
+  send(this->ac_power_, 0.0f);
+  send(this->ac_current_, 0.0f);
+  send(this->pv1_current_, 0.0f);
+  send(this->pv1_power_, 0.0f);
+  send(this->pv1_voltage_, 0.0f);
+  send(this->pv2_current_, 0.0f);
+  send(this->pv2_power_, 0.0f);
+  send(this->pv2_voltage_, 0.0f);
+  send(this->ac_voltage_, NAN);
+  send(this->ac_frequency_, NAN);
+  send(this->temperature_, NAN);
+  // After a reboot at night the energy sensor is empty: show the value kept in flash.
+  if (this->energy_total_ != nullptr && !this->energy_total_->has_state() && this->energy_wh_ > 0)
+    send(this->energy_total_, this->energy_wh_ / 1000.0f);
+  this->suppress_callbacks_ = false;
+  this->offline_values_published_ = true;
+  ESP_LOGI(TAG, "Inverter asleep: published 0 W / 0 A to the sensors");
 }
 
 bool SunSpecServer::is_inverter_online() const {

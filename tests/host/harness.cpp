@@ -5,6 +5,7 @@
 // Reads commands on stdin, one per line:
 //   set <sensor> <value>   set a simulated inverter value (published every second)
 //   stop | start           stop / resume publishing (inverter asleep / awake)
+//   dump                   print every sensor state as `sensor <name> <value|nan|none>`
 //   quit
 #include <fcntl.h>
 #include <unistd.h>
@@ -100,6 +101,13 @@ int main(int argc, char **argv) {
       } else if (cmd == "start") {
         publishing = true;
         first = true;
+      } else if (cmd == "dump") {
+        for (auto &kv : sensors) {
+          if (!kv.second->has_state())
+            std::printf("sensor %s none\n", kv.first.c_str());
+          else
+            std::printf("sensor %s %g\n", kv.first.c_str(), kv.second->state);
+        }
       } else if (cmd == "quit") {
         return 0;
       }

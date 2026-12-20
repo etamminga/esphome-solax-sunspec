@@ -24,6 +24,7 @@ CONF_MAX_POWER = "max_power"
 CONF_STALE_TIMEOUT = "stale_timeout"
 CONF_MAX_CLIENTS = "max_clients"
 CONF_PERSIST_ENERGY = "persist_energy"
+CONF_PUBLISH_OFFLINE_VALUES = "publish_offline_values"
 
 # YAML key -> C++ setter suffix
 SENSOR_KEYS = [
@@ -80,6 +81,8 @@ CONFIG_SCHEMA = cv.Schema(
         ): cv.positive_time_period_milliseconds,
         cv.Optional(CONF_MAX_CLIENTS, default=4): cv.int_range(min=1, max=8),
         cv.Optional(CONF_PERSIST_ENERGY, default=True): cv.boolean,
+        # While the inverter does not answer: power/current 0, voltage/frequency unknown
+        cv.Optional(CONF_PUBLISH_OFFLINE_VALUES, default=True): cv.boolean,
         cv.Required("ac_power"): cv.use_id(sensor.Sensor),
         **{
             cv.Optional(key): cv.use_id(sensor.Sensor)
@@ -105,6 +108,7 @@ async def to_code(config):
     cg.add(var.set_stale_timeout(config[CONF_STALE_TIMEOUT].total_milliseconds))
     cg.add(var.set_max_clients(config[CONF_MAX_CLIENTS]))
     cg.add(var.set_persist_energy(config[CONF_PERSIST_ENERGY]))
+    cg.add(var.set_publish_offline_values(config[CONF_PUBLISH_OFFLINE_VALUES]))
 
     for key in SENSOR_KEYS:
         if key in config:

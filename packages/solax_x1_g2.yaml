@@ -46,6 +46,9 @@ modbus_controller:
           level: WARN
           tag: solax
           format: "Inverter stopped answering on RS485 (night, wiring, baud rate or address?)"
+      - text_sensor.template.publish:
+          id: solax_run_mode_text
+          state: "Offline"
 
   # Same inverter, polled slowly, for values that never change.
   - id: solax_slow
@@ -76,6 +79,13 @@ sunspec_server:
   pv2_current: solax_pv2_current
   pv2_power: solax_pv2_power
 
+# Home Assistant entities (prefixed with the device's friendly name):
+#   AC Power, AC Voltage, AC Current, AC Frequency, Total Energy, Energy Today,
+#   PV Power, PV1/PV2 Voltage, Current and Power, Temperature, Run Mode,
+#   Inverter Online, plus diagnostics. While the inverter sleeps (night),
+#   sunspec_server sets power/current to 0 and voltage/frequency/temperature
+#   to unknown; the energy totals keep their last value.
+#
 # All registers 0x400..0x426 are read in ONE request: `reuse_previous_range`
 # on the entry after each gap joins it to the previous range.
 sensor:
@@ -134,7 +144,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: solax
     id: solax_ac_voltage
-    name: "Grid Voltage"
+    name: "AC Voltage"
     register_type: read
     address: 0x404
     value_type: U_WORD
@@ -147,7 +157,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: solax
     id: solax_ac_frequency
-    name: "Grid Frequency"
+    name: "AC Frequency"
     register_type: read
     address: 0x407
     reuse_previous_range: true
@@ -161,7 +171,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: solax
     id: solax_ac_current
-    name: "Output Current"
+    name: "AC Current"
     register_type: read
     address: 0x40A
     reuse_previous_range: true
@@ -175,7 +185,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: solax
     id: solax_temperature
-    name: "Inverter Temperature"
+    name: "Temperature"
     register_type: read
     address: 0x40D
     reuse_previous_range: true
@@ -188,7 +198,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: solax
     id: solax_ac_power
-    name: "Output Power"
+    name: "AC Power"
     on_raw_value:
       - lambda: id(solax_rs485_responses) += 1;
     register_type: read
@@ -245,21 +255,25 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: solax
     id: solax_energy_total
-    name: "Total Yield"
+    name: "Total Energy"
     register_type: read
     address: 0x423
     reuse_previous_range: true
     value_type: U_DWORD_R        # 32-bit, low word first
     unit_of_measurement: kWh
     device_class: energy
-    state_class: total_increasing
+    state_class: total_increasing   # use this one in the Home Assistant Energy dashboard
     accuracy_decimals: 1
-    filters: [multiply: 0.1]
+    filters:
+      - multiply: 0.1
+      - lambda: |-
+          if (x <= 0) return {};   // ignore a 0 the inverter may report while starting up
+          return x;
 
   - platform: modbus_controller
     modbus_controller_id: solax
     id: solax_energy_today
-    name: "Today's Yield"
+    name: "Energy Today"
     register_type: read
     address: 0x425
     value_type: U_DWORD_R

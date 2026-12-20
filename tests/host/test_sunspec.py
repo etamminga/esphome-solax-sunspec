@@ -19,6 +19,7 @@ UNIT = 126
 BASE = 40000
 
 failures = 0
+seen_log = []  # harness output consumed by dump()
 
 
 def check(name, cond, detail=""):
@@ -96,6 +97,19 @@ def cmd(p, line):
     p.stdin.write(line + "\n")
     p.stdin.flush()
     time.sleep(0.1)
+
+
+def dump(p):
+    """Sensor states as Home Assistant would get them."""
+    cmd(p, "dump")
+    states = {}
+    while len(states) < 13:
+        line = p.stdout.readline()
+        seen_log.append(line)
+        if line.startswith("sensor "):
+            _, name, value = line.split()
+            states[name] = value
+    return states
 
 
 def detect(c):
@@ -225,14 +239,26 @@ def main():
     check("voltage not implemented", scale(v[10], v[13]) is None)
     wh = ((v[24] << 16) | v[25])
     check("energy kept while asleep", wh == 4321500, wh)
+    ha = dump(p)
+    check("HA: AC power 0", ha["ac_power"] == "0", ha["ac_power"])
+    check("HA: AC current 0", ha["ac_current"] == "0", ha["ac_current"])
+    check("HA: PV power 0", ha["pv1_power"] == "0" and ha["pv2_power"] == "0", ha)
+    check("HA: AC voltage unknown", ha["ac_voltage"] == "nan", ha["ac_voltage"])
+    check("HA: frequency unknown", ha["ac_frequency"] == "nan", ha["ac_frequency"])
+    check("HA: temperature unknown", ha["temperature"] == "nan", ha["temperature"])
+    check("HA: total energy kept", ha["energy_total"] == "4321.5", ha["energy_total"])
+    time.sleep(0.5)
+    check("own night values do not count as inverter answers", c2.read(a101 + 38, 1) == [2])
     cmd(p, "start")
     time.sleep(0.3)
     check("wakes up again -> MPPT", c2.read(a101 + 38, 1) == [4])
+    ha = dump(p)
+    check("HA: live power again after wake-up", ha["ac_power"] == "1500", ha["ac_power"])
     c.close()
     c2.close()
     cmd(p, "quit")
+    log = "".join(seen_log) + p.stdout.read()
     p.wait(timeout=5)
-    log = p.stdout.read()
     check("log reports going offline", "No inverter data" in log)
     check("log reports coming back", "Inverter data is live" in log)
 
@@ -244,6 +270,10 @@ def main():
     check("energy restored after reboot", wh == 4321500, wh)
     check("state SLEEPING before first inverter answer", v[38] == 2, v[38])
     c.close()
+    time.sleep(STALE_MS / 1000 + 0.5)
+    ha = dump(p)
+    check("HA: total energy shown from flash after night reboot", ha["energy_total"] == "4321.5", ha["energy_total"])
+    check("HA: AC power 0 after night reboot", ha["ac_power"] == "0", ha["ac_power"])
     cmd(p, "quit")
     p.wait(timeout=5)
 

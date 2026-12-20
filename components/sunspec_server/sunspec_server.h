@@ -59,6 +59,7 @@ class SunSpecServer : public Component {
   void set_stale_timeout(uint32_t ms) { this->stale_timeout_ = ms; }
   void set_max_clients(uint8_t n) { this->max_clients_ = n; }
   void set_persist_energy(bool persist) { this->persist_energy_ = persist; }
+  void set_publish_offline_values(bool publish) { this->publish_offline_values_ = publish; }
 
   void set_ac_power_sensor(sensor::Sensor *s) { this->ac_power_ = s; }
   void set_ac_voltage_sensor(sensor::Sensor *s) { this->ac_voltage_ = s; }
@@ -90,6 +91,7 @@ class SunSpecServer : public Component {
   void update_dynamic_registers_();
   void set_string_(uint16_t offset, uint16_t registers, const std::string &value);
   void set_u32_(uint16_t offset, uint32_t value);
+  void send_night_values_();
 
   bool open_listener_();
   void accept_clients_();
@@ -121,6 +123,9 @@ class SunSpecServer : public Component {
   uint32_t last_inverter_update_{0};
   bool ever_updated_{false};
   bool reported_online_{false};
+  bool publish_offline_values_{true};
+  bool offline_values_published_{false};
+  bool suppress_callbacks_{false};  // true while we publish night values ourselves
 
   uint32_t energy_wh_{0};  // last known lifetime energy
   uint32_t saved_energy_wh_{0};

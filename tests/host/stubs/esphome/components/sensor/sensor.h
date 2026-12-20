@@ -14,6 +14,12 @@ class Sensor {
     for (auto &cb : callbacks_)
       cb(v);
   }
+  void internal_send_state_to_frontend(float v) {  // like ESPHome: no filters, state callbacks fire
+    state = v;
+    has_state_ = true;
+    for (auto &cb : callbacks_)
+      cb(v);
+  }
   void add_on_state_callback(std::function<void(float)> cb) { callbacks_.push_back(std::move(cb)); }
  private:
   bool has_state_{false};
