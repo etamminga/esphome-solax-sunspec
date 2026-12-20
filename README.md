@@ -103,6 +103,7 @@ each request, drops bytes until the reply header (address + function code) appea
 uart:
   id: rs485_uart
   # tx_pin, rx_pin, baud_rate, ...
+  rx_full_threshold: 1   # needed on such a bus, see below
 
 rs485_resync:
   id: rs485_clean
@@ -111,6 +112,11 @@ rs485_resync:
 modbus:
   uart_id: rs485_clean
 ```
+
+Set `rx_full_threshold: 1` on the UART as well. On an unbiased bus the line drops low
+right after the reply, so the ESP32 UART's idle timeout never fires. With the default
+threshold (8 bytes at 9600 baud) the last bytes of every reply then stay in the UART until
+the next exchange, and `modbus` times out with `timeout after partial response`.
 
 The log line `Dropped N noise byte(s) before the reply` (tag `rs485_resync`) shows it at work.
 The hardware alternative is removing the 120 Ω terminator (not needed below ~100 m at

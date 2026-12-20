@@ -7,6 +7,7 @@ transceiver produces a few garbage bytes each time it switches from send to rece
 
     uart:
       id: rs485_uart
+      rx_full_threshold: 1   # the idle line is low, so the UART idle timeout never fires
       ...
     rs485_resync:
       id: rs485_clean
