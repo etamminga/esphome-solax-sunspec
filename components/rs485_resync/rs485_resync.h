@@ -12,8 +12,9 @@ namespace rs485_resync {
 /// A UART that forwards to another UART, but cleans up Modbus RTU replies:
 ///  - after each write (a request) it drops received bytes until the reply header
 ///    [address, function] or [address, function | 0x80] shows up;
-///  - it passes exactly one reply on (length from the function code / byte count)
-///    and drops whatever arrives after it until the next request.
+///  - it collects exactly one reply (length from the function code / byte count) and
+///    hands it over in one piece once complete, so pauses inside the reply cannot make
+///    modbus give up halfway; whatever arrives after it is dropped until the next request.
 class RS485Resync : public uart::UARTComponent, public Component {
  public:
   void set_inner(uart::UARTComponent *inner) { this->inner_ = inner; }
@@ -56,7 +57,7 @@ class RS485Resync : public uart::UARTComponent, public Component {
     IDLE,       // no request outstanding, or reply complete: drop everything
     WAIT_ADDR,  // request sent, looking for the address byte
     WAIT_FUNC,  // address seen, expecting the function code
-    BODY,       // passing the reply on
+    BODY,       // collecting the reply
   };
   static constexpr size_t UNKNOWN = 0;
   static constexpr size_t UNLIMITED = SIZE_MAX;
@@ -64,6 +65,7 @@ class RS485Resync : public uart::UARTComponent, public Component {
   void check_logger_conflict() override {}
   void copy_settings_();
   void pump_();
+  void release_frame_();
   size_t expected_length_(uint8_t function) const;
 
   uart::UARTComponent *inner_{nullptr};
@@ -75,7 +77,8 @@ class RS485Resync : public uart::UARTComponent, public Component {
   uint32_t dropped_{0};  // noise bytes before the current reply
   uint32_t dropped_total_{0};
   uint32_t trailing_total_{0};
-  std::vector<uint8_t> pending_;  // accepted reply bytes not yet read by modbus
+  std::vector<uint8_t> frame_;    // reply being collected
+  std::vector<uint8_t> pending_;  // complete reply bytes not yet read by modbus
 };
 
 }  // namespace rs485_resync

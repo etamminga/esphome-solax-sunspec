@@ -52,6 +52,7 @@ void RS485Resync::write_array(const uint8_t *data, size_t len) {
   // A new request: whatever is still buffered belongs to an earlier exchange.
   this->pump_();
   this->pending_.clear();
+  this->frame_.clear();
   if (len >= 2) {
     this->state_ = State::WAIT_ADDR;
     this->addr_ = data[0];
@@ -83,10 +84,12 @@ void RS485Resync::pump_() {
 
       case State::WAIT_FUNC:
         if (b == this->function_ || b == (this->function_ | 0x80)) {
-          this->pending_.push_back(this->addr_);
-          this->pending_.push_back(b);
+          this->frame_.push_back(this->addr_);
+          this->frame_.push_back(b);
           this->received_ = 2;
           this->expected_ = this->expected_length_(b);
+          if (this->expected_ == UNLIMITED)
+            this->release_frame_();  // unknown layout: pass bytes on as they come
           this->state_ = State::BODY;
           if (this->dropped_ > 0) {
             this->dropped_total_ += this->dropped_;
@@ -102,15 +105,26 @@ void RS485Resync::pump_() {
         break;
 
       case State::BODY:
-        this->pending_.push_back(b);
         this->received_++;
+        if (this->expected_ == UNLIMITED) {
+          this->pending_.push_back(b);
+          break;
+        }
+        this->frame_.push_back(b);
         if (this->expected_ == UNKNOWN && this->received_ == 3)
           this->expected_ = 3 + static_cast<size_t>(b) + 2;
-        if (this->expected_ != UNKNOWN && this->received_ >= this->expected_)
+        if (this->expected_ != UNKNOWN && this->received_ >= this->expected_) {
+          this->release_frame_();
           this->state_ = State::IDLE;  // reply complete; drop what follows
+        }
         break;
     }
   }
+}
+
+void RS485Resync::release_frame_() {
+  this->pending_.insert(this->pending_.end(), this->frame_.begin(), this->frame_.end());
+  this->frame_.clear();
 }
 
 size_t RS485Resync::available() {

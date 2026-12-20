@@ -71,19 +71,21 @@ int main() {
   inner.feed({0x00, 0xEB, 0xCA, 0x00, 0x00});
   check("nothing available while only noise arrived", f.available() == 0);
   inner.feed(reply);
-  auto got = read_all(f);
-  check("reply starts with 01 04 after noise", got.size() >= 2 && got[0] == 0x01 && got[1] == 0x04);
-  check("all reply bytes of first burst delivered", got == reply);
+  check("incomplete reply held back", f.available() == 0);
   inner.feed(rest);
-  auto got2 = read_all(f);
-  check("rest of the reply passes through untouched", got2 == rest);
+  auto got = read_all(f);
+  std::vector<uint8_t> full = reply;
+  full.insert(full.end(), rest.begin(), rest.end());
+  check("reply starts with 01 04 after noise", got.size() >= 2 && got[0] == 0x01 && got[1] == 0x04);
+  check("complete reply delivered in one piece, untouched", got == full);
   check("5 noise bytes counted", f.get_dropped_total() == 5);
 
   // Noise containing the address byte (01) not followed by 04
   f.write_array(request.data(), request.size());
-  inner.feed({0x00, 0x01, 0x00, 0x01, 0x01, 0x04, 0x4E, 0xAA});
+  inner.feed({0x00, 0x01, 0x00, 0x01, 0x01});
+  inner.feed(std::vector<uint8_t>(full.begin() + 1, full.end()));
   got = read_all(f);
-  check("stray 01 bytes in noise skipped", got == std::vector<uint8_t>({0x01, 0x04, 0x4E, 0xAA}));
+  check("stray 01 bytes in noise skipped", got == full);
 
   // Exception reply (function | 0x80)
   f.write_array(request.data(), request.size());
@@ -95,22 +97,22 @@ int main() {
   f.write_array(request.data(), request.size());
   inner.feed({0x00, 0x00, 0x01});
   check("held address byte not delivered yet", f.available() == 0);
-  inner.feed({0x04, 0x4E});
+  inner.feed(std::vector<uint8_t>(full.begin() + 1, full.end()));
   got = read_all(f);
-  check("header split over two bursts", got == std::vector<uint8_t>({0x01, 0x04, 0x4E}));
+  check("header split over two bursts", got == full);
 
   // Clean bus: no noise at all
   f.write_array(request.data(), request.size());
-  inner.feed(reply);
+  inner.feed(full);
   got = read_all(f);
-  check("clean reply passes unchanged", got == reply);
+  check("clean reply passes unchanged", got == full);
 
   // Leftover bytes from an old exchange are dropped by the next request
   inner.feed({0xDE, 0xAD});
   f.write_array(request.data(), request.size());
-  inner.feed(reply);
+  inner.feed(full);
   got = read_all(f);
-  check("old leftovers do not end up in the next reply", got == reply);
+  check("old leftovers do not end up in the next reply", got == full);
 
   // Trailing 00 after a complete reply, as logged at dusk
   f.write_array(request.data(), request.size());
@@ -145,17 +147,22 @@ int main() {
   // Reply arriving one byte at a time
   f.write_array(sn_req.data(), sn_req.size());
   size_t total = 0;
+  bool early = false;
   for (uint8_t b : sn_reply) {
     inner.feed({b});
-    total += read_all(f).size();
+    size_t n = read_all(f).size();
+    if (n > 0 && total + n < sn_reply.size()) early = true;
+    total += n;
   }
+  check("nothing delivered before the reply is complete", !early);
   inner.feed({0x00});
   total += read_all(f).size();
   check("byte-by-byte reply delivered exactly", total == sn_reply.size());
 
   // peek_byte
   f.write_array(request.data(), request.size());
-  inner.feed({0x00, 0x01, 0x04});
+  inner.feed({0x00});
+  inner.feed(full);
   uint8_t p = 0;
   check("peek returns the address byte", f.peek_byte(&p) && p == 0x01);
 
