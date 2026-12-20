@@ -1,0 +1,327 @@
+# Solax X1 Mini / Boost (G2/G3, "MIC" register map) over Modbus RTU,
+# republished as a SunSpec inverter on Modbus TCP for a Victron GX.
+#
+# Register map: Solax "MIC" Gen2 single-phase input registers (FC 0x04),
+# as used by wills106/homeassistant-solax-modbus. Verified on an X1-Mini
+# (serial XM3...): 0x400 block via FC 04, serial at holding 0x300.
+#
+# The including device config must provide:
+#   - a `modbus:` bus with id `solax_modbus` (UART + RS485 transceiver)
+#   - the `sunspec_server` external component
+# and can override the substitutions below.
+
+substitutions:
+  solax_modbus_address: "1"
+  solax_update_interval: 5s
+  inverter_model: "X1-Mini"
+  inverter_serial: "CHANGE-ME"   # Victron uses this as unique id: set it to the inverter serial
+  inverter_max_power: "3000"     # W, nameplate AC rating
+  sunspec_port: "502"
+  sunspec_unit_id: "126"         # Victron default; 0 = answer any unit id
+  inverter_stale_timeout: 60s    # no RS485 answer for this long -> report "sleeping", 0 W
+
+globals:
+  - id: solax_rs485_requests
+    type: uint32_t
+    initial_value: "0"
+  - id: solax_rs485_responses
+    type: uint32_t
+    initial_value: "0"
+
+modbus_controller:
+  - id: solax
+    modbus_id: solax_modbus
+    address: ${solax_modbus_address}
+    update_interval: ${solax_update_interval}
+    offline_skip_updates: 6      # inverter is silent at night: poll less while offline
+    on_command_sent:
+      - lambda: id(solax_rs485_requests) += 1;
+    on_online:
+      - logger.log:
+          level: INFO
+          tag: solax
+          format: "Inverter answers on RS485 (address ${solax_modbus_address})"
+    on_offline:
+      - logger.log:
+          level: WARN
+          tag: solax
+          format: "Inverter stopped answering on RS485 (night, wiring, baud rate or address?)"
+
+  # Same inverter, polled slowly, for values that never change.
+  - id: solax_slow
+    modbus_id: solax_modbus
+    address: ${solax_modbus_address}
+    update_interval: 300s
+
+sunspec_server:
+  id: sunspec
+  port: ${sunspec_port}
+  unit_id: ${sunspec_unit_id}
+  manufacturer: "SolaX"
+  model: ${inverter_model}
+  serial_number: ${inverter_serial}
+  max_power: ${inverter_max_power}
+  stale_timeout: ${inverter_stale_timeout}
+  ac_power: solax_ac_power
+  ac_voltage: solax_ac_voltage
+  ac_current: solax_ac_current
+  ac_frequency: solax_ac_frequency
+  energy_total: solax_energy_total
+  temperature: solax_temperature
+  run_mode: solax_run_mode
+  pv1_voltage: solax_pv1_voltage
+  pv1_current: solax_pv1_current
+  pv1_power: solax_pv1_power
+  pv2_voltage: solax_pv2_voltage
+  pv2_current: solax_pv2_current
+  pv2_power: solax_pv2_power
+
+# All registers 0x400..0x426 are read in ONE request: `reuse_previous_range`
+# on the entry after each gap joins it to the previous range.
+sensor:
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_pv1_voltage
+    name: "PV1 Voltage"
+    register_type: read
+    address: 0x400
+    value_type: U_WORD
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 1
+    filters: [multiply: 0.1]
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_pv2_voltage
+    name: "PV2 Voltage"
+    register_type: read
+    address: 0x401
+    value_type: U_WORD
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 1
+    filters: [multiply: 0.1]
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_pv1_current
+    name: "PV1 Current"
+    register_type: read
+    address: 0x402
+    value_type: U_WORD
+    unit_of_measurement: A
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 1
+    filters: [multiply: 0.1]
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_pv2_current
+    name: "PV2 Current"
+    register_type: read
+    address: 0x403
+    value_type: U_WORD
+    unit_of_measurement: A
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 1
+    filters: [multiply: 0.1]
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_ac_voltage
+    name: "Grid Voltage"
+    register_type: read
+    address: 0x404
+    value_type: U_WORD
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 1
+    filters: [multiply: 0.1]
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_ac_frequency
+    name: "Grid Frequency"
+    register_type: read
+    address: 0x407
+    reuse_previous_range: true
+    value_type: U_WORD
+    unit_of_measurement: Hz
+    device_class: frequency
+    state_class: measurement
+    accuracy_decimals: 2
+    filters: [multiply: 0.01]
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_ac_current
+    name: "Output Current"
+    register_type: read
+    address: 0x40A
+    reuse_previous_range: true
+    value_type: U_WORD
+    unit_of_measurement: A
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 1
+    filters: [multiply: 0.1]
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_temperature
+    name: "Inverter Temperature"
+    register_type: read
+    address: 0x40D
+    reuse_previous_range: true
+    value_type: S_WORD
+    unit_of_measurement: °C
+    device_class: temperature
+    state_class: measurement
+    entity_category: diagnostic
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_ac_power
+    name: "Output Power"
+    on_raw_value:
+      - lambda: id(solax_rs485_responses) += 1;
+    register_type: read
+    address: 0x40E
+    value_type: U_WORD
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_run_mode
+    name: "Run Mode Code"
+    register_type: read
+    address: 0x40F
+    value_type: U_WORD
+    entity_category: diagnostic
+    on_value:
+      - lambda: |-
+          const char *txt;
+          switch ((int) x) {
+            case 0: txt = "Waiting"; break;
+            case 1: txt = "Checking"; break;
+            case 2: txt = "Normal"; break;
+            case 3: txt = "Fault"; break;
+            case 4: txt = "Permanent Fault"; break;
+            default: txt = "Unknown"; break;
+          }
+          id(solax_run_mode_text).publish_state(txt);
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_pv1_power
+    name: "PV1 Power"
+    register_type: read
+    address: 0x414
+    reuse_previous_range: true
+    value_type: U_WORD
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_pv2_power
+    name: "PV2 Power"
+    register_type: read
+    address: 0x415
+    value_type: U_WORD
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_energy_total
+    name: "Total Yield"
+    register_type: read
+    address: 0x423
+    reuse_previous_range: true
+    value_type: U_DWORD_R        # 32-bit, low word first
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 1
+    filters: [multiply: 0.1]
+
+  - platform: modbus_controller
+    modbus_controller_id: solax
+    id: solax_energy_today
+    name: "Today's Yield"
+    register_type: read
+    address: 0x425
+    value_type: U_DWORD_R
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 1
+    filters: [multiply: 0.1]
+
+  # RS485 health: requests sent vs. valid answers to the main register block.
+  - platform: template
+    name: "RS485 Requests"
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return id(solax_rs485_requests);
+  - platform: template
+    name: "RS485 Responses"
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return id(solax_rs485_responses);
+  - platform: template
+    name: "SunSpec Clients"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return id(sunspec).client_count();
+
+  - platform: template
+    name: "PV Power"
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    update_interval: ${solax_update_interval}
+    lambda: |-
+      if (!id(solax_pv1_power).has_state()) return {};
+      float p = id(solax_pv1_power).state;
+      if (id(solax_pv2_power).has_state()) p += id(solax_pv2_power).state;
+      return p;
+
+text_sensor:
+  - platform: template
+    id: solax_run_mode_text
+    name: "Run Mode"
+
+  # Use this value for `inverter_serial`.
+  - platform: modbus_controller
+    modbus_controller_id: solax_slow
+    id: solax_serial
+    name: "Inverter Serial"
+    register_type: holding
+    address: 0x300             # 0x000 answers exception 2 on X1-Mini
+    response_size: 14
+    raw_encode: NONE
+    entity_category: diagnostic
+
+binary_sensor:
+  - platform: template
+    name: "Inverter Online"
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: return id(sunspec).is_inverter_online();
