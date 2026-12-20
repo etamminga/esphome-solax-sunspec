@@ -3,6 +3,7 @@
 namespace esphome {
 namespace setup_priority {
 static const float AFTER_WIFI = 200.0f;
+static const float BUS = 1000.0f;
 }
 class Component {
  public:

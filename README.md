@@ -9,6 +9,7 @@ lives elsewhere and pulls these in.
 
 ```
 components/sunspec_server/   External component: SunSpec Modbus TCP server
+components/rs485_resync/     External component: drops RS485 noise before Modbus replies
 packages/solax_x1_g2.yaml    Package: Solax X1 G2 registers -> sensors -> sunspec_server
 ```
 
@@ -88,6 +89,32 @@ at night, while the inverter is off.
 
 Writes (function 0x06/0x10) are refused: there is no model 123, so the GX treats the
 inverter as **not power-limitable** (no zero feed-in control).
+
+## `rs485_resync`
+
+Some RS485 transceiver modules (the common MAX485 board with a 120 Ω terminator and only
+20 kΩ bias resistors) leave the bus undefined while nobody transmits. Each time the
+transceiver switches from sending to receiving, a few garbage bytes arrive in front of
+the reply, and ESPHome's `modbus` discards the whole reply because it does not start
+with the device address. `rs485_resync` sits between the UART and `modbus` and, after
+each request, drops bytes until the reply header (address + function code) appears:
+
+```yaml
+uart:
+  id: rs485_uart
+  # tx_pin, rx_pin, baud_rate, ...
+
+rs485_resync:
+  id: rs485_clean
+  uart_id: rs485_uart
+
+modbus:
+  uart_id: rs485_clean
+```
+
+The log line `Dropped N noise byte(s) before the reply` (tag `rs485_resync`) shows it at work.
+The hardware alternative is removing the 120 Ω terminator (not needed below ~100 m at
+9600 baud) or adding stronger bias resistors.
 
 ## `sunspec_server` options
 
